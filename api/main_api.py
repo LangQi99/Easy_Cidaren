@@ -403,7 +403,11 @@ def get_task_score(public_info):
         if response.status_code == 200 and response.json().get('code') == 1:
             data = response.json().get('data', {})
             # 尝试从不同字段获取分数
-            score = data.get('score') or data.get('task_score') or data.get('grade')
+            score = data.get('score')
+            if score is None:
+                score = data.get('task_score')
+            if score is None:
+                score = data.get('grade')
             if score is not None:
                 return float(score)
         return None

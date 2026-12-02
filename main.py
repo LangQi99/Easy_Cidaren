@@ -28,6 +28,7 @@ from view.main_window import UiMainWindow
 
 class TaskWorker(QThread):
     task_finished = pyqtSignal(str)
+    task_score = pyqtSignal(str)
     task_error = pyqtSignal(str)
     task_progress = pyqtSignal(str)
     task_notice = pyqtSignal(str)     # 重试/跳过等提示
@@ -79,7 +80,8 @@ class TaskWorker(QThread):
                 main.logger.warning(f"任务 {task_name} {not_ready}，跳过执行")
                 self.skipped_tasks.append(f"{task_name} {not_ready}")
                 if self.batch_mode:
-                    self.task_notice.emit(f"[{index}/{total}] 任务 {task_name} {not_ready}，已跳过")
+                    self.task_notice.emit(
+                        f"[{self.current_index}/{self.current_total}] 任务 {task_name} {not_ready}，已跳过")
                     continue
                 self.task_error.emit(f"任务 {task_name} {not_ready}")
                 return
@@ -91,9 +93,15 @@ class TaskWorker(QThread):
                     self.complete_test(task_info)
                     if self._is_running:
                         elapsed_time = time.time() - self.start_time
-                        message = f"[{index}/{total}] {task_name} 已完成，用时 {elapsed_time:.2f} 秒"
+                        message = (
+                            f"[{self.current_index}/{self.current_total}] "
+                            f"{task_name} 已完成，用时 {elapsed_time:.2f} 秒"
+                        )
+                        score = get_task_score(public_info)
+                        self.task_score.emit(
+                            f"{self.current_index}|{task_info.get('task_id', '')}|"
+                            f"{task_name}|{score if score is not None else ''}")
                         self.task_finished.emit(message)
-                        get_task_score(public_info)
                         self.success_count += 1
                     break
                 except SecurityVerifyError as e:
@@ -101,7 +109,9 @@ class TaskWorker(QThread):
                     main.logger.error(f"任务 {task_name} 需安全验证: {e}")
                     if self.batch_mode:
                         self.failed_tasks.append(task_name)
-                        self.task_notice.emit(f"[{index}/{total}] 任务 {task_name} 需安全验证已跳过：{e}，请完成验证后重试")
+                        self.task_notice.emit(
+                            f"[{self.current_index}/{self.current_total}] 任务 {task_name} 需安全验证已跳过："
+                            f"{e}，请完成验证后重试")
                     else:
                         self.task_error.emit(f"任务 {task_name} 需安全验证：{e}")
                         return
@@ -110,7 +120,8 @@ class TaskWorker(QThread):
                     main.logger.error(f"任务 {task_name} 未生效: {e}")
                     self.skipped_tasks.append(f"{task_name} {e}")
                     if self.batch_mode:
-                        self.task_notice.emit(f"[{index}/{total}] 任务 {task_name} 未生效，已跳过：{e}")
+                        self.task_notice.emit(
+                            f"[{self.current_index}/{self.current_total}] 任务 {task_name} 未生效，已跳过：{e}")
                     else:
                         self.task_error.emit(f"任务 {task_name} 未生效：{e}")
                     break
@@ -119,14 +130,18 @@ class TaskWorker(QThread):
                     if attempts >= 3:
                         if self.batch_mode:
                             self.failed_tasks.append(task_name)
-                            self.task_notice.emit(f"[{index}/{total}] 任务 {task_name} 连续失败3次，已跳过，继续下一个")
+                            self.task_notice.emit(
+                                f"[{self.current_index}/{self.current_total}] 任务 {task_name} 连续失败3次，"
+                                "已跳过，继续下一个")
                         else:
                             self.task_error.emit(f"任务 {task_name} 连续失败3次：{e}")
                             return
                         break
                     if not self._is_running:
                         break
-                    self.task_notice.emit(f"[{index}/{total}] 任务 {task_name} 第{attempts}次出错：{e}，2秒后自动重试")
+                    self.task_notice.emit(
+                        f"[{self.current_index}/{self.current_total}] 任务 {task_name} 第{attempts}次出错："
+                        f"{e}，2秒后自动重试")
                     time.sleep(2)
 
         if self._is_running and self.batch_mode:
@@ -159,6 +174,7 @@ class TaskWorker(QThread):
                     progress_total=total
                 )
                 worker.task_finished.connect(self.task_finished.emit)
+                worker.task_score.connect(self.task_score.emit)
                 worker.task_error.connect(self.task_error.emit)
                 worker.task_progress.connect(self.task_progress.emit)
                 worker.task_notice.connect(self.task_notice.emit)
@@ -375,7 +391,7 @@ if __name__ == '__main__':
 
     try:
         ui = UiMainWindow(public_info, path, main, TaskWorker)
-        ui.show()
+        ui.showMaximized()
 
         class UpdateCheckThread(QThread):
             version_ready = pyqtSignal(str)
