@@ -114,6 +114,7 @@ class UiMainWindow(QMainWindow):
         self.task_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         self.task_list.setShowGrid(False)
         self.task_list.setWordWrap(False)
+        self.task_list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollMode.ScrollPerPixel)
         header = self.task_list.horizontalHeader()
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.Stretch)
@@ -122,6 +123,7 @@ class UiMainWindow(QMainWindow):
         self.task_radio_group = QtWidgets.QButtonGroup(self)
         self.task_radio_group.setExclusive(True)
         self.task_list.itemClicked.connect(self._on_task_item_clicked)
+        self.task_list.installEventFilter(self)
 
         self.start_task = QtWidgets.QPushButton(parent=self.centralwidget)
         self.start_task.clicked.connect(self.start)
@@ -129,17 +131,30 @@ class UiMainWindow(QMainWindow):
         self.batch_start.clicked.connect(self.start_batch)
         self.parallel_batch_start = QtWidgets.QPushButton("并行一键刷题", parent=self.centralwidget)
         self.parallel_batch_start.clicked.connect(self.start_parallel_batch)
+        self.parallel_all_start = QtWidgets.QPushButton("并行一键全部刷题", parent=self.centralwidget)
+        self.parallel_all_start.clicked.connect(self.start_parallel_all)
+        self.parallel_until_perfect_start = QtWidgets.QPushButton(
+            "循环并行一键全部刷题", parent=self.centralwidget)
+        self.parallel_until_perfect_start.clicked.connect(self.start_parallel_until_perfect)
         self.stop_task = QtWidgets.QPushButton(parent=self.centralwidget)
         self.stop_task.clicked.connect(self.stop_current_task)
+        self.stop_task.setEnabled(False)
         self.progress_toggle_button = QtWidgets.QPushButton("显示进度", parent=self.centralwidget)
         self.progress_toggle_button.clicked.connect(self.toggle_task_progress)
-        task_actions = QtWidgets.QHBoxLayout()
-        task_actions.addWidget(self.start_task)
-        task_actions.addWidget(self.batch_start)
-        task_actions.addWidget(self.parallel_batch_start)
-        task_actions.addWidget(self.stop_task)
-        task_actions.addWidget(self.progress_toggle_button)
-        task_actions.addStretch(1)
+        task_actions = QtWidgets.QVBoxLayout()
+        primary_actions = QtWidgets.QHBoxLayout()
+        primary_actions.addWidget(self.start_task)
+        primary_actions.addWidget(self.batch_start)
+        primary_actions.addWidget(self.parallel_batch_start)
+        primary_actions.addStretch(1)
+        secondary_actions = QtWidgets.QHBoxLayout()
+        secondary_actions.addWidget(self.parallel_all_start)
+        secondary_actions.addWidget(self.parallel_until_perfect_start)
+        secondary_actions.addWidget(self.stop_task)
+        secondary_actions.addWidget(self.progress_toggle_button)
+        secondary_actions.addStretch(1)
+        task_actions.addLayout(primary_actions)
+        task_actions.addLayout(secondary_actions)
 
         task_panel = QtWidgets.QWidget(self.centralwidget)
         task_panel_layout = QtWidgets.QVBoxLayout(task_panel)
@@ -345,6 +360,15 @@ class UiMainWindow(QMainWindow):
             self.showNormal()
         else:
             self.showFullScreen()
+
+    def eventFilter(self, watched, event):
+        if watched is self.task_list and self.task_worker and self.task_worker.isRunning():
+            if event.type() in (
+                    QtCore.QEvent.Type.MouseButtonPress,
+                    QtCore.QEvent.Type.MouseButtonRelease,
+                    QtCore.QEvent.Type.MouseButtonDblClick):
+                return True
+        return super().eventFilter(watched, event)
 
     def toggle_task_progress(self):
         visible = not self.progress_group.isVisible()
@@ -662,17 +686,31 @@ class UiMainWindow(QMainWindow):
 
     def start_parallel_batch(self):
         """并行一键刷题：同时执行所有未完成的任务"""
-        self._start_batch(parallel=True)
+        self._start_batch(parallel=True, include_completed=False)
 
-    def _start_batch(self, parallel):
+    def start_parallel_all(self):
+        """并行执行所有未过期任务，包括已完成但分数不足的任务"""
+        self._start_batch(parallel=True, include_completed=True)
+
+    def start_parallel_until_perfect(self):
+        """并行重复执行所有未满分任务，直到全部达到100分"""
+        self._start_batch(parallel=True, include_completed=True, repeat_until_perfect=True)
+
+    def _start_batch(self, parallel, include_completed=False, repeat_until_perfect=False):
         try:
             if self.user_info.text() == "未获取":
                 self.update_output_info("请先登录后再使用一键刷题")
                 return
             runnable, pending = [], []
             for t in self.public_info.task_list:
-                if t.get('progress', 0) >= 100:
+                if not include_completed and t.get('progress', 0) >= 100:
                     continue
+                if repeat_until_perfect:
+                    try:
+                        if float(t.get('score') or 0) >= 100:
+                            continue
+                    except (TypeError, ValueError):
+                        pass
                 reason = check_task_window(t)
                 if reason:
                     pending.append((t.get('task_name'), reason))
@@ -691,11 +729,19 @@ class UiMainWindow(QMainWindow):
                     pending_text += f"\n  · …等共 {len(pending)} 个"
             reply = QMessageBox.question(
                 self,
-                "并行一键刷题" if parallel else "一键刷题",
-                (f"将同时执行 {len(tasks)} 个任务" if parallel else f"将按顺序自动执行 {len(tasks)} 个任务")
+                ("循环并行一键全部刷题" if repeat_until_perfect else
+                 "并行一键全部刷题" if include_completed else
+                 "并行一键刷题" if parallel else "一键刷题"),
+                (f"将同时执行 {len(tasks)} 个任务，并循环重刷低于 100 分的任务，直到全部满分。"
+                 if repeat_until_perfect else
+                 f"将同时执行全部 {len(tasks)} 个可执行任务，包括进度已完成的任务。"
+                 if include_completed else
+                 f"将同时执行 {len(tasks)} 个任务" if parallel else f"将按顺序自动执行 {len(tasks)} 个任务")
                 + (f"（已跳过 {skipped} 个已完成任务）" if skipped else "")
                 + pending_text
                 + ("\n并行请求可能增加服务端负载或触发限制。" if parallel else "")
+                + ("\n循环模式会持续运行，直到每个任务分数均达到 100；可随时点击“中止任务”。"
+                   if repeat_until_perfect else "")
                 + "\n任务开始后，主页面将无法操作，可点击“中止任务”按钮手动中止任务\n运行期间请勿关闭程序窗口",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes
@@ -715,7 +761,8 @@ class UiMainWindow(QMainWindow):
                 tasks,
                 batch_mode=True,
                 public_info=self.public_info,
-                parallel_mode=parallel
+                parallel_mode=parallel,
+                repeat_until_perfect=repeat_until_perfect
             )
             self.task_worker.task_finished.connect(self.on_task_finished)
             self.task_worker.task_score.connect(self.on_task_score)
@@ -724,7 +771,9 @@ class UiMainWindow(QMainWindow):
             self.task_worker.task_notice.connect(self.on_task_notice)
             self.task_worker.batch_finished.connect(self.on_batch_finished)
             self.task_worker.start()
-            mode = "并行一键刷题" if parallel else "一键刷题"
+            mode = ("循环并行一键全部刷题" if repeat_until_perfect else
+                    "并行一键全部刷题" if include_completed else
+                    "并行一键刷题" if parallel else "一键刷题")
             self.update_output_info(f"开始{mode}：共 {len(tasks)} 个任务")
         except Exception as e:
             self.main_logger.error(f"一键刷题启动失败: {e}")
@@ -785,9 +834,9 @@ class UiMainWindow(QMainWindow):
             progress = QtWidgets.QProgressBar(self.task_progress_table)
             progress.setRange(0, 100)
             progress.setValue(0)
-            progress.setFormat("等待开始")
+            progress.setFormat("正在启动")
             self.task_progress_table.setCellWidget(row, 1, progress)
-            self.task_progress_table.setItem(row, 2, QtWidgets.QTableWidgetItem("等待开始"))
+            self.task_progress_table.setItem(row, 2, QtWidgets.QTableWidgetItem("正在启动"))
             self.task_progress_table.setRowHeight(row, 30)
             self._progress_rows[index] = row
         self.progress_bar.setRange(0, 100)
@@ -957,7 +1006,18 @@ class UiMainWindow(QMainWindow):
         if message.startswith("[") and "]" in message:
             try:
                 task_index = int(message[1:message.index("]")].split("/")[0])
-                self._set_progress_state(task_index, message[message.index("]") + 1:].strip())
+                state_text = message[message.index("]") + 1:].strip()
+                if "轮开始执行" in state_text:
+                    self._progress_stats.pop(task_index, None)
+                    row = self._progress_rows.get(task_index)
+                    if row is not None:
+                        bar = self.task_progress_table.cellWidget(row, 1)
+                        if bar is not None:
+                            bar.setRange(0, 100)
+                            bar.setValue(0)
+                            bar.setFormat("准备开始")
+                self._set_progress_state(task_index, state_text)
+                self._refresh_progress_summary()
             except ValueError:
                 pass
 
@@ -1120,14 +1180,16 @@ class UiMainWindow(QMainWindow):
         self.login.setEnabled(enabled)
         self.learn_task.setEnabled(enabled)
         self.test_task.setEnabled(enabled)
-        self.task_list.setEnabled(enabled)
+        # Keep the task list scrollable while workers run; launching controls stay disabled.
+        self.task_list.setEnabled(True)
         self.start_task.setEnabled(enabled)
         self.batch_start.setEnabled(enabled)
         self.parallel_batch_start.setEnabled(enabled)
+        self.parallel_all_start.setEnabled(enabled)
+        self.parallel_until_perfect_start.setEnabled(enabled)
         self.menu.setEnabled(enabled)
         self.menu_2.setEnabled(enabled)
-        if not enabled:
-            self.stop_task.setEnabled(True)
+        self.stop_task.setEnabled(not enabled)
 
     def stop_current_task(self):
         """

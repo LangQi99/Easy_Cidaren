@@ -2,6 +2,7 @@ import copy
 import os
 import random
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -35,7 +36,8 @@ class TaskWorker(QThread):
     batch_finished = pyqtSignal(str)  # 批量模式全部执行结束
 
     def __init__(self, task_infos, batch_mode=False, public_info=None, parallel_mode=False,
-                 isolated_sessions=False, progress_offset=0, progress_total=None):
+                 isolated_sessions=False, progress_offset=0, progress_total=None,
+                 repeat_until_perfect=False):
         super().__init__()
         self.task_infos = task_infos
         self.batch_mode = batch_mode
@@ -44,7 +46,9 @@ class TaskWorker(QThread):
         self.isolated_sessions = isolated_sessions
         self.progress_offset = progress_offset
         self.progress_total = progress_total
+        self.repeat_until_perfect = repeat_until_perfect
         self._is_running = True
+        self._stop_event = threading.Event()
         self.start_time = None
         self.current_task_name = ''
         self.current_index = 0
@@ -52,6 +56,7 @@ class TaskWorker(QThread):
         self.success_count = 0
         self.failed_tasks = []
         self.skipped_tasks = []
+        self.task_scores = {}
         self._parallel_workers = []
 
     def run(self):
@@ -98,6 +103,7 @@ class TaskWorker(QThread):
                             f"{task_name} 已完成，用时 {elapsed_time:.2f} 秒"
                         )
                         score = get_task_score(public_info)
+                        self.task_scores[str(task_info.get('task_id', task_name))] = score
                         self.task_score.emit(
                             f"{self.current_index}|{task_info.get('task_id', '')}|"
                             f"{task_name}|{score if score is not None else ''}")
@@ -162,46 +168,93 @@ class TaskWorker(QThread):
             self.batch_finished.emit("并行一键刷题失败：没有任务运行环境")
             return
 
-        with ThreadPoolExecutor(max_workers=total) as executor:
-            futures = {}
-            for index, task_info in enumerate(self.task_infos, start=1):
-                worker = TaskWorker(
-                    [task_info],
-                    batch_mode=True,
-                    public_info=copy.deepcopy(self.public_info),
-                    isolated_sessions=True,
-                    progress_offset=index - 1,
-                    progress_total=total
-                )
-                worker.task_finished.connect(self.task_finished.emit)
-                worker.task_score.connect(self.task_score.emit)
-                worker.task_error.connect(self.task_error.emit)
-                worker.task_progress.connect(self.task_progress.emit)
-                worker.task_notice.connect(self.task_notice.emit)
-                self._parallel_workers.append(worker)
-                if not self._is_running:
-                    worker.stop()
-                    break
-                futures[executor.submit(worker.run)] = worker
+        scores = {
+            str(task.get('task_id', task.get('task_name'))): self._score_value(task.get('score'))
+            for task in self.task_infos
+        }
+        cycle = 0
+        while self._is_running:
+            cycle += 1
+            cycle_tasks = self.task_infos
+            if self.repeat_until_perfect:
+                cycle_tasks = [
+                    task for task in self.task_infos
+                    if (scores.get(str(task.get('task_id', task.get('task_name')))) is None
+                        or scores[str(task.get('task_id', task.get('task_name')))] < 100)
+                ]
+                if not cycle_tasks:
+                    summary = f"循环并行一键全部刷题完成：全部 {total} 个任务均已达到 100 分"
+                    self.batch_finished.emit(summary)
+                    return
 
-            for future in as_completed(futures):
-                worker = futures[future]
-                try:
-                    future.result()
-                except Exception as e:
-                    task_name = worker.task_infos[0].get('task_name', '未知任务')
-                    self.failed_tasks.append(task_name)
-                    self.task_notice.emit(f"任务 {task_name} 并行执行失败：{e}")
-                    main.logger.error(f"任务 {task_name} 并行执行失败: {e}", exc_info=True)
-                self.success_count += worker.success_count
-                self.failed_tasks.extend(worker.failed_tasks)
-                self.skipped_tasks.extend(worker.skipped_tasks)
+            with ThreadPoolExecutor(max_workers=len(cycle_tasks)) as executor:
+                futures = {}
+                for task_info in cycle_tasks:
+                    if not self._is_running:
+                        break
+                    task_key = str(task_info.get('task_id', task_info.get('task_name')))
+                    task_index = next(
+                        index for index, task in enumerate(self.task_infos, start=1)
+                        if str(task.get('task_id', task.get('task_name'))) == task_key
+                    )
+                    task_name = task_info.get('task_name', '未知任务')
+                    self.task_notice.emit(
+                        f"[{task_index}/{total}] 第 {cycle} 轮开始执行：{task_name}")
+                    worker = TaskWorker(
+                        [task_info],
+                        batch_mode=True,
+                        public_info=copy.deepcopy(self.public_info),
+                        isolated_sessions=True,
+                        progress_offset=task_index - 1,
+                        progress_total=total
+                    )
+                    worker.task_finished.connect(self.task_finished.emit)
+                    worker.task_score.connect(self.task_score.emit)
+                    worker.task_error.connect(self.task_error.emit)
+                    worker.task_progress.connect(self.task_progress.emit)
+                    worker.task_notice.connect(self.task_notice.emit)
+                    self._parallel_workers.append(worker)
+                    futures[executor.submit(worker.run)] = worker
+
+                for future in as_completed(futures):
+                    worker = futures[future]
+                    task_info = worker.task_infos[0]
+                    task_key = str(task_info.get('task_id', task_info.get('task_name')))
+                    try:
+                        future.result()
+                    except Exception as e:
+                        failed_name = task_info.get('task_name', '未知任务')
+                        if failed_name not in self.failed_tasks:
+                            self.failed_tasks.append(failed_name)
+                        self.task_notice.emit(
+                            f"任务 {task_info.get('task_name', '未知任务')} 并行执行失败：{e}")
+                        main.logger.error(f"任务 {task_key} 并行执行失败: {e}", exc_info=True)
+                    if task_key in worker.task_scores:
+                        scores[task_key] = worker.task_scores[task_key]
+                    self.success_count += worker.success_count
+                    self.failed_tasks.extend(
+                        name for name in worker.failed_tasks if name not in self.failed_tasks)
+                    self.skipped_tasks.extend(
+                        name for name in worker.skipped_tasks if name not in self.skipped_tasks)
+
+            if not self.repeat_until_perfect:
+                break
+            if self._stop_event.wait(1):
+                break
 
         if self._is_running:
             self.batch_finished.emit(self._batch_summary("并行一键刷题完成"))
 
+    @staticmethod
+    def _score_value(score):
+        try:
+            return float(score) if score is not None and score != '' else None
+        except (TypeError, ValueError):
+            return None
+
     def stop(self):
         self._is_running = False
+        self._stop_event.set()
         for worker in self._parallel_workers:
             worker.stop()
 

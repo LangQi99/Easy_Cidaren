@@ -17,7 +17,7 @@ class MainWindowProgressTests(unittest.TestCase):
 
     def setUp(self):
         self.public_info = PublicInfo(str(self.root))
-        logger = SimpleNamespace(warning=lambda message: None)
+        logger = SimpleNamespace(warning=lambda message: None, info=lambda message: None)
         self.window = UiMainWindow(self.public_info, str(self.root), logger, object)
         self.window.show()
         self.app.processEvents()
@@ -62,6 +62,18 @@ class MainWindowProgressTests(unittest.TestCase):
         self.window.on_task_score("2|2|第二课|95")
         self.assertEqual(self.window.total_score_label.text(), "总分：187（已获取 2/2 项）")
         self.assertEqual(self.public_info.task_list[1]["score"], 95)
+
+    def test_running_tasks_keep_task_list_scrollable_and_show_cycle_state(self):
+        self.window.set_ui_enabled(False)
+        self.assertTrue(self.window.task_list.isEnabled())
+        self.assertFalse(self.window.parallel_all_start.isEnabled())
+        self.assertFalse(self.window.parallel_until_perfect_start.isEnabled())
+        self.assertTrue(self.window.stop_task.isEnabled())
+
+        self.window._prepare_task_progress([{"task_name": "循环课"}], parallel=True)
+        self.window.on_task_notice("[1/1] 第 2 轮开始执行：循环课")
+        self.assertEqual(self.window.task_progress_table.item(0, 2).text(), "第 2 轮开始执行：循环课")
+        self.assertEqual(self.window.task_progress_table.cellWidget(0, 1).value(), 0)
 
 
 if __name__ == "__main__":
