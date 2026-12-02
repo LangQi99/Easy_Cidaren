@@ -80,6 +80,8 @@ class TaskWorker(QThread):
             self.current_index = self.progress_offset + index
             self.current_total = self.progress_total or total
             main.logger.info(f"开始执行任务[{index}/{total}]：{task_name}")
+            self.task_notice.emit(
+                f"[{self.current_index}/{self.current_total}] 正在准备任务：{task_name}")
             not_ready = check_task_window(task_info)
             if not_ready:
                 main.logger.warning(f"任务 {task_name} {not_ready}，跳过执行")
@@ -273,6 +275,8 @@ class TaskWorker(QThread):
         main.logger.info(f'开始执行任务：{task_name}')
         main.logger.info('用课程course_id获取单元list_id')
         main.logger.info('获取该课程的所有单元')
+        self.task_notice.emit(
+            f"[{self.current_index}/{self.current_total}] 正在加载课程单元：{task_name}")
         get_all_unit(public_info)
         public_info.release_id = task_info['release_id']
         all_unit_name = []
@@ -340,6 +344,8 @@ class TaskWorker(QThread):
                 handle_word_result(public_info)
             except Exception as e:
                 main.logger.error(f"加载词表失败: {e}", exc_info=True)
+        self.task_notice.emit(
+            f"[{self.current_index}/{self.current_total}] 正在向服务端获取题目")
         get_exam(public_info)
         if public_info.exam == 'complete':
             main.logger.info('该任务已完成，无法重复作答')
@@ -398,6 +404,8 @@ class TaskWorker(QThread):
                 raise
             except Exception as e:
                 main.logger.warning(f"提交选词失败（任务可能已开启，继续获取题目）: {e}")
+        self.task_notice.emit(
+            f"[{self.current_index}/{self.current_total}] 正在向服务端获取题目")
         get_exam(public_info)
         if public_info.exam == 'complete':
             main.logger.info('该任务已完成，无法重复作答')

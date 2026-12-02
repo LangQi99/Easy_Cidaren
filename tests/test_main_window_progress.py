@@ -1,12 +1,14 @@
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from contextlib import nullcontext
+from unittest.mock import patch
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QTableWidgetItem
 
 from publicInfo.publicInfo import PublicInfo
-from view.main_window import UiMainWindow
+from view.main_window import TaskListRefreshWorker, UiMainWindow
 
 
 class MainWindowProgressTests(unittest.TestCase):
@@ -74,6 +76,26 @@ class MainWindowProgressTests(unittest.TestCase):
         self.window.on_task_notice("[1/1] 第 2 轮开始执行：循环课")
         self.assertEqual(self.window.task_progress_table.item(0, 2).text(), "第 2 轮开始执行：循环课")
         self.assertEqual(self.window.task_progress_table.cellWidget(0, 1).value(), 0)
+
+    def test_periodic_refresh_worker_fetches_latest_task_list_off_ui_thread(self):
+        worker = TaskListRefreshWorker(self.public_info)
+        refreshed = []
+        worker.task_list_ready.connect(refreshed.append)
+
+        def fetch_page(public_info, page):
+            self.assertEqual(page, 1)
+            public_info.task_total_count = 1
+
+        def load_tasks(public_info):
+            public_info.task_list = [{"task_id": 7, "task_name": "刷新任务", "score": 88}]
+
+        with patch("view.main_window.requests.isolated_session_context", return_value=nullcontext()), \
+                patch("view.main_window.get_class_task", side_effect=fetch_page) as fetch, \
+                patch("view.main_window.get_all_task", side_effect=load_tasks):
+            worker.run()
+
+        fetch.assert_called_once()
+        self.assertEqual(refreshed, [[{"task_id": 7, "task_name": "刷新任务", "score": 88}]])
 
 
 if __name__ == "__main__":

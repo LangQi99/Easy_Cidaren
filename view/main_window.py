@@ -1,3 +1,4 @@
+import copy
 import os
 import sys
 import subprocess
@@ -24,6 +25,29 @@ from publicInfo.publicInfo import PublicInfo
 from api.geuuid import get_uuid
 
 
+class TaskListRefreshWorker(QtCore.QThread):
+    task_list_ready = QtCore.pyqtSignal(object)
+    refresh_error = QtCore.pyqtSignal(str)
+
+    def __init__(self, public_info):
+        super().__init__()
+        self.public_info = copy.deepcopy(public_info)
+
+    def run(self):
+        try:
+            self.public_info.class_task = []
+            with requests.isolated_session_context():
+                page = 1
+                get_class_task(self.public_info, page)
+                while self.public_info.task_total_count > page * 10:
+                    page += 1
+                    get_class_task(self.public_info, page)
+                get_all_task(self.public_info)
+            self.task_list_ready.emit(self.public_info.task_list)
+        except Exception as e:
+            self.refresh_error.emit(str(e))
+
+
 class UiMainWindow(QMainWindow):
     output = "软件初始化成功！"
 
@@ -39,10 +63,11 @@ class UiMainWindow(QMainWindow):
         self._parallel_mode = False
         self._progress_rows = {}
         self._progress_stats = {}
+        self._task_list_refresh_worker = None
         self.setupUi(self)
         self._task_state_timer = QtCore.QTimer(self)
         self._task_state_timer.setInterval(30000)
-        self._task_state_timer.timeout.connect(self._refresh_task_rows)
+        self._task_state_timer.timeout.connect(self._refresh_periodically)
 
     def setupUi(self, MainWindow):
         MainWindow.setObjectName("MainWindow")
@@ -595,6 +620,68 @@ class UiMainWindow(QMainWindow):
             task = item.data(QtCore.Qt.ItemDataRole.UserRole)
             if isinstance(task, dict):
                 self._apply_task_row_state(row, task)
+
+    def _refresh_periodically(self):
+        self._refresh_task_rows()
+        if self.user_info.text() == "未获取" or self._task_list_refresh_worker is not None:
+            return
+        worker = TaskListRefreshWorker(self.public_info)
+        worker.task_list_ready.connect(self._merge_refreshed_task_list)
+        worker.refresh_error.connect(self._on_task_list_refresh_error)
+        worker.finished.connect(self._on_task_list_refresh_finished)
+        self._task_list_refresh_worker = worker
+        worker.start()
+
+    def _merge_refreshed_task_list(self, refreshed_tasks):
+        if not isinstance(refreshed_tasks, list):
+            self.main_logger.warning("自动刷新任务列表失败：服务端返回格式无效")
+            return
+
+        current_tasks = self.public_info.task_list
+        if not isinstance(current_tasks, list):
+            current_tasks = []
+            self.public_info.task_list = current_tasks
+        rows_by_key = {}
+        for row in range(self.task_list.rowCount()):
+            item = self.task_list.item(row, 1)
+            task = item.data(QtCore.Qt.ItemDataRole.UserRole) if item else None
+            if isinstance(task, dict):
+                rows_by_key[str(task.get("task_id", task.get("task_name")))] = row
+
+        for refreshed in refreshed_tasks:
+            key = str(refreshed.get("task_id", refreshed.get("task_name")))
+            existing = next(
+                (task for task in current_tasks
+                 if str(task.get("task_id", task.get("task_name"))) == key),
+                None
+            )
+            if existing is None:
+                existing = refreshed
+                current_tasks.append(existing)
+                row = self.task_list.rowCount()
+                self.task_list.insertRow(row)
+                self._build_task_row(row, existing)
+                self.task_list.setRowHeight(row, 30)
+                rows_by_key[key] = row
+            else:
+                existing.update(refreshed)
+                row = rows_by_key.get(key)
+                if row is None:
+                    continue
+            self._apply_task_row_state(row, existing)
+
+        self._update_total_score()
+        self.statusBar().showMessage("任务和分数已自动刷新", 5000)
+
+    def _on_task_list_refresh_error(self, error):
+        self.main_logger.warning(f"自动刷新任务列表失败：{error}")
+        self.statusBar().showMessage(f"自动刷新任务列表失败：{error}", 10000)
+
+    def _on_task_list_refresh_finished(self):
+        worker = self._task_list_refresh_worker
+        self._task_list_refresh_worker = None
+        if worker is not None:
+            worker.deleteLater()
 
     def _select_task_row(self, row):
         """
