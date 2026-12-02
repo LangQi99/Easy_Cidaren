@@ -38,7 +38,7 @@ def use_api_get_prototype(word: str) -> str:
     """
     basic_api.logger.info(f"单词{word}走api转原型")
     url = f'https://app.vocabgo.com/student/api/Student/Course/SearchWord?word={word}&timestamp=1710396115786&version=2.6.2.24031302&app_type=1'
-    prototype = requests.rqs_session.get(url=url)
+    prototype = requests.get_session('rqs_session').get(url=url)
     prototype.encoding = 'utf-8'  # 设置编码
     handle_response(prototype)
 
@@ -53,7 +53,7 @@ def use_api_get_prototype(word: str) -> str:
 
 def get_select_course(public_info):
     url = 'Main?timestamp=1704182548197&version=2.6.1.231204&app_type=1'
-    rsp = requests.rqs_session.get(basic_url + url)
+    rsp = requests.get_session('rqs_session').get(basic_url + url)
     # check request is success
     handle_response(rsp)
     # course id
@@ -66,7 +66,7 @@ def get_all_unit(public_info):
     """
     timestamp = create_timestamp()
     url = f'StudyTask/List?course_id={public_info.course_id}&timestamp={timestamp}&version=2.6.1.231204&app_type=1'
-    user_data = requests.rqs_session.get(basic_url + url)
+    user_data = requests.get_session('rqs_session').get(basic_url + url)
     # 检查请求是否成功
     handle_response(user_data)
     public_info.all_unit = user_data.json()['data']
@@ -83,7 +83,7 @@ def get_unit_words(public_info):
     else:
         # 测试任务
         url_params.update({'list_id': public_info.now_unit})
-    word_data = requests.rqs_session.get(basic_url + 'StudyTask/Info', params=url_params)
+    word_data = requests.get_session('rqs_session').get(basic_url + 'StudyTask/Info', params=url_params)
     # 检查请求是否成功
     handle_response(word_data)
     word_data_json = word_data.json()
@@ -94,6 +94,6 @@ def get_unit_words(public_info):
 def get_book_all_words(public_info):
     basic_api.logger.info('获取该本书的所有单词')
     url = f'https://resource.vocabgo.com/Resource/CoursePage/{public_info.course_id}.json'
-    rsp = requests.rsq_self_built.get(url)
+    rsp = requests.get_session('rsq_self_built').get(url)
     # all the words in the book
     public_info.get_book_words_data = rsp.json()

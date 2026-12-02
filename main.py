@@ -1,7 +1,9 @@
+import copy
 import os
 import random
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # 确保当前虚拟环境的 bin 目录在 PATH 中，方便子进程寻找 mitmdump 等工具
 _venv_bin = os.path.dirname(sys.executable)
@@ -13,6 +15,7 @@ from PyQt6.QtWidgets import QApplication
 
 from answer_questions.answer_questions import *
 from api.basic_api import get_all_unit, get_unit_words, get_book_all_words
+import api.request_header as request_sessions
 from api.main_api import get_exam, select_all_word, skip_exam, get_task_score, SecurityVerifyError, TaskNotEffectiveError
 from log.log import Log
 from publicInfo.publicInfo import PublicInfo
@@ -30,33 +33,51 @@ class TaskWorker(QThread):
     task_notice = pyqtSignal(str)     # 重试/跳过等提示
     batch_finished = pyqtSignal(str)  # 批量模式全部执行结束
 
-    def __init__(self, task_infos, batch_mode=False):
+    def __init__(self, task_infos, batch_mode=False, public_info=None, parallel_mode=False,
+                 isolated_sessions=False, progress_offset=0, progress_total=None):
         super().__init__()
         self.task_infos = task_infos
         self.batch_mode = batch_mode
+        self.public_info = public_info if public_info is not None else globals().get('public_info')
+        self.parallel_mode = parallel_mode
+        self.isolated_sessions = isolated_sessions
+        self.progress_offset = progress_offset
+        self.progress_total = progress_total
         self._is_running = True
         self.start_time = None
         self.current_task_name = ''
         self.current_index = 0
         self.current_total = 0
+        self.success_count = 0
+        self.failed_tasks = []
+        self.skipped_tasks = []
+        self._parallel_workers = []
 
     def run(self):
+        if self.parallel_mode:
+            self._run_parallel()
+            return
+        if self.isolated_sessions:
+            with request_sessions.isolated_session_context():
+                self._run_tasks()
+        else:
+            self._run_tasks()
+
+    def _run_tasks(self):
+        public_info = self.public_info
         total = len(self.task_infos)
-        success_count = 0
-        failed_tasks = []
-        skipped_tasks = []
         for index, task_info in enumerate(self.task_infos, start=1):
             if not self._is_running:
                 break
             task_name = task_info['task_name']
             self.current_task_name = task_name
-            self.current_index = index
-            self.current_total = total
+            self.current_index = self.progress_offset + index
+            self.current_total = self.progress_total or total
             main.logger.info(f"开始执行任务[{index}/{total}]：{task_name}")
             not_ready = check_task_window(task_info)
             if not_ready:
                 main.logger.warning(f"任务 {task_name} {not_ready}，跳过执行")
-                skipped_tasks.append(f"{task_name} {not_ready}")
+                self.skipped_tasks.append(f"{task_name} {not_ready}")
                 if self.batch_mode:
                     self.task_notice.emit(f"[{index}/{total}] 任务 {task_name} {not_ready}，已跳过")
                     continue
@@ -73,13 +94,13 @@ class TaskWorker(QThread):
                         message = f"[{index}/{total}] {task_name} 已完成，用时 {elapsed_time:.2f} 秒"
                         self.task_finished.emit(message)
                         get_task_score(public_info)
-                        success_count += 1
+                        self.success_count += 1
                     break
                 except SecurityVerifyError as e:
                     # 服务端风控(11003): 重试无意义(2秒内不可能解除验证), 立即停止当前任务
                     main.logger.error(f"任务 {task_name} 需安全验证: {e}")
                     if self.batch_mode:
-                        failed_tasks.append(task_name)
+                        self.failed_tasks.append(task_name)
                         self.task_notice.emit(f"[{index}/{total}] 任务 {task_name} 需安全验证已跳过：{e}，请完成验证后重试")
                     else:
                         self.task_error.emit(f"任务 {task_name} 需安全验证：{e}")
@@ -87,7 +108,7 @@ class TaskWorker(QThread):
                     break
                 except TaskNotEffectiveError as e:
                     main.logger.error(f"任务 {task_name} 未生效: {e}")
-                    skipped_tasks.append(f"{task_name} {e}")
+                    self.skipped_tasks.append(f"{task_name} {e}")
                     if self.batch_mode:
                         self.task_notice.emit(f"[{index}/{total}] 任务 {task_name} 未生效，已跳过：{e}")
                     else:
@@ -97,7 +118,7 @@ class TaskWorker(QThread):
                     main.logger.error(f"任务 {task_name} 执行出错（第{attempts}次）: {e}", exc_info=True)
                     if attempts >= 3:
                         if self.batch_mode:
-                            failed_tasks.append(task_name)
+                            self.failed_tasks.append(task_name)
                             self.task_notice.emit(f"[{index}/{total}] 任务 {task_name} 连续失败3次，已跳过，继续下一个")
                         else:
                             self.task_error.emit(f"任务 {task_name} 连续失败3次：{e}")
@@ -109,16 +130,64 @@ class TaskWorker(QThread):
                     time.sleep(2)
 
         if self._is_running and self.batch_mode:
-            summary = (f"一键刷题完成：成功 {success_count} 个，"
-                       f"失败 {len(failed_tasks)} 个，未执行 {len(skipped_tasks)} 个")
-            if failed_tasks:
-                summary += "\n失败：" + "、".join(failed_tasks)
-            if skipped_tasks:
-                summary += "\n未执行：" + "、".join(skipped_tasks)
-            self.batch_finished.emit(summary)
+            self.batch_finished.emit(self._batch_summary("一键刷题完成"))
+
+    def _batch_summary(self, title):
+        summary = (f"{title}：成功 {self.success_count} 个，"
+                   f"失败 {len(self.failed_tasks)} 个，未执行 {len(self.skipped_tasks)} 个")
+        if self.failed_tasks:
+            summary += "\n失败：" + "、".join(self.failed_tasks)
+        if self.skipped_tasks:
+            summary += "\n未执行：" + "、".join(self.skipped_tasks)
+        return summary
+
+    def _run_parallel(self):
+        total = len(self.task_infos)
+        if not total or self.public_info is None:
+            self.batch_finished.emit("并行一键刷题失败：没有任务运行环境")
+            return
+
+        with ThreadPoolExecutor(max_workers=total) as executor:
+            futures = {}
+            for index, task_info in enumerate(self.task_infos, start=1):
+                worker = TaskWorker(
+                    [task_info],
+                    batch_mode=True,
+                    public_info=copy.deepcopy(self.public_info),
+                    isolated_sessions=True,
+                    progress_offset=index - 1,
+                    progress_total=total
+                )
+                worker.task_finished.connect(self.task_finished.emit)
+                worker.task_error.connect(self.task_error.emit)
+                worker.task_progress.connect(self.task_progress.emit)
+                worker.task_notice.connect(self.task_notice.emit)
+                self._parallel_workers.append(worker)
+                if not self._is_running:
+                    worker.stop()
+                    break
+                futures[executor.submit(worker.run)] = worker
+
+            for future in as_completed(futures):
+                worker = futures[future]
+                try:
+                    future.result()
+                except Exception as e:
+                    task_name = worker.task_infos[0].get('task_name', '未知任务')
+                    self.failed_tasks.append(task_name)
+                    self.task_notice.emit(f"任务 {task_name} 并行执行失败：{e}")
+                    main.logger.error(f"任务 {task_name} 并行执行失败: {e}", exc_info=True)
+                self.success_count += worker.success_count
+                self.failed_tasks.extend(worker.failed_tasks)
+                self.skipped_tasks.extend(worker.skipped_tasks)
+
+        if self._is_running:
+            self.batch_finished.emit(self._batch_summary("并行一键刷题完成"))
 
     def stop(self):
         self._is_running = False
+        for worker in self._parallel_workers:
+            worker.stop()
 
     def _pacing_delay(self, public_info):
         """题间随机节奏, 偶尔加入长停顿, 避免固定间隔"""
@@ -130,6 +199,7 @@ class TaskWorker(QThread):
 
     def complete_test(self, task_info: dict):
         task_name = task_info['task_name']
+        public_info = self.public_info
         public_info.course_id = task_info['course_id']
         main.logger.info(f'开始执行任务：{task_name}')
         main.logger.info('用课程course_id获取单元list_id')
@@ -184,6 +254,7 @@ class TaskWorker(QThread):
         发送答题进度
         :return:
         """
+        public_info = self.public_info
         if isinstance(public_info.exam, dict):
             done = public_info.exam.get('topic_done_num', 0)
             total = public_info.exam.get('topic_total', 0)
@@ -191,6 +262,7 @@ class TaskWorker(QThread):
                 self.task_progress.emit(f"{done}/{total}|{public_info.right_count}|{public_info.wrong_count}|{public_info.skip_count}|{self.current_index}/{self.current_total}|{self.current_task_name}")
 
     def class_task_answer(self):
+        public_info = self.public_info
         token = PublicInfo.token
         # 确保单元词表已加载(汉译英术语题依赖词表的 word_zh)
         if not public_info.word_list:
@@ -227,6 +299,7 @@ class TaskWorker(QThread):
             self._pacing_delay(public_info)
 
     def complete_practice(self, unit: str, progress: int, task_id=None):
+        public_info = self.public_info
         main.logger.info(f"获取该{unit}单元的单词")
         public_info.now_unit = unit
         public_info.task_id = task_id

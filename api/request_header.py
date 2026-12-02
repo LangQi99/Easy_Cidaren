@@ -1,4 +1,6 @@
 import os
+import threading
+from contextlib import contextmanager
 
 import requests
 from requests import exceptions
@@ -26,38 +28,72 @@ headers = {"Host": "app.vocabgo.com",
            }
 
 rqs_session = rqs2_session = rqs3_session = class_task_request = rsq_self_built = ''
+_session_local = threading.local()
+
+
+def _create_sessions(token):
+    requests.DEFAULT_RETRIES = 5
+    session_headers = headers.copy()
+    session_headers.update({'Usertoken': token})
+    sessions = {}
+    sessions['rqs_session'] = requests.session()
+    sessions['rqs_session'].headers = session_headers.copy()
+    # submit request header
+    sessions['rqs2_session'] = requests.session()
+    sessions['rqs2_session'].keep_alive = False
+    sessions['rqs2_session'].headers = session_headers.copy()
+    sessions['rqs2_session'].headers.update(
+        {"Authorization-V": "c4ca4238a0b923820dcc509a6f75849b", "Origin": "https://app.vocabgo.com",
+         "Content-Type": "application/json", "Content-Length": "393"})
+    sessions['rqs3_session'] = requests.session()
+    sessions['rqs3_session'].headers = session_headers.copy()
+    sessions['rqs3_session'].headers.update(
+        {"Origin": "https://app.vocabgo.com", "Content-Type": "application/json", "Content-Length": "460"})
+    sessions['class_task_request'] = requests.session()
+    sessions['class_task_request'].headers = session_headers.copy()
+    # self_built request
+    sessions['rsq_self_built'] = requests.session()
+    sessions['rsq_self_built'].headers = session_headers.copy()
+    sessions['rsq_self_built'].headers.update(
+        {"Origin": "https://app.vocabgo.com", "Referer": "https://app.vocabgo.com", "Host": 'resource.vocabgo.com',
+         "X-Requested-With": 'com.tencent.mm'})
+    sessions['rsq_self_built'].headers.pop('Authorization-V')
+    sessions['rsq_self_built'].headers.pop('Abc')
+    return sessions
 
 
 def set_token(token):
-    # 更新全局变量
-    global Token
+    global Token, rqs_session, rqs2_session, rqs3_session, class_task_request, rsq_self_built
     Token = token
-    global rqs_session, rqs2_session, rqs3_session, class_task_request, rsq_self_built
-    requests.DEFAULT_RETRIES = 5
-    rqs_session = requests.session()
-    rqs_session.headers = headers
-    rqs_session.headers.update({'Usertoken': Token})
-    # submit request header
-    rqs2_session = requests.session()
-    rqs2_session.keep_alive = False
-    rqs2_session.headers = headers.copy()
-    rqs2_session.headers.update(
-        {"Authorization-V": "c4ca4238a0b923820dcc509a6f75849b", 'Usertoken': Token, "Origin": "https://app.vocabgo.com",
-         "Content-Type": "application/json", "Content-Length": "393"})
-    rqs3_session = requests.session()
-    rqs3_session.headers = headers.copy()
-    rqs3_session.headers.update({"Origin": "https://app.vocabgo.com", 'Usertoken': Token,
-                                 "Content-Type": "application/json", "Content-Length": "460"})
-    class_task_request = requests.session()
-    class_task_request.headers = headers
-    # self_built request
-    rsq_self_built = requests.session()
-    rsq_self_built.headers = headers.copy()
-    rsq_self_built.headers.update(
-        {"Origin": "https://app.vocabgo.com", "Referer": "https://app.vocabgo.com", "Host": 'resource.vocabgo.com',
-         "X-Requested-With": 'com.tencent.mm'})
-    rsq_self_built.headers.pop('Authorization-V')
-    rsq_self_built.headers.pop('Abc')
+    sessions = _create_sessions(token)
+    rqs_session = sessions['rqs_session']
+    rqs2_session = sessions['rqs2_session']
+    rqs3_session = sessions['rqs3_session']
+    class_task_request = sessions['class_task_request']
+    rsq_self_built = sessions['rsq_self_built']
+
+
+def get_session(name):
+    isolated = getattr(_session_local, 'sessions', None)
+    if isolated and name in isolated:
+        return isolated[name]
+    return globals()[name]
+
+
+@contextmanager
+def isolated_session_context(token=None):
+    sessions = _create_sessions(Token if token is None else token)
+    previous = getattr(_session_local, 'sessions', None)
+    _session_local.sessions = sessions
+    try:
+        yield
+    finally:
+        for session in sessions.values():
+            session.close()
+        if previous is None:
+            del _session_local.sessions
+        else:
+            _session_local.sessions = previous
 
 if __name__ == '__main__':
     path = os.path.dirname(__file__)

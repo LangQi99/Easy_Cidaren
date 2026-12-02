@@ -35,6 +35,7 @@ class UiMainWindow(QMainWindow):
         self.token = ''
         self.task_worker = None
         self._batch_mode = False
+        self._parallel_mode = False
         self.setupUi(self)
         self._task_state_timer = QtCore.QTimer(self)
         self._task_state_timer.setInterval(30000)
@@ -128,8 +129,13 @@ class UiMainWindow(QMainWindow):
         self.batch_start.setObjectName("batch_start")
         self.batch_start.setText("一键刷题")
         self.batch_start.clicked.connect(self.start_batch)
+        self.parallel_batch_start = QtWidgets.QPushButton(parent=self.centralwidget)
+        self.parallel_batch_start.setGeometry(QtCore.QRect(210, 260, 100, 24))
+        self.parallel_batch_start.setObjectName("parallel_batch_start")
+        self.parallel_batch_start.setText("并行一键刷题")
+        self.parallel_batch_start.clicked.connect(self.start_parallel_batch)
         self.stop_task = QtWidgets.QPushButton(parent=self.centralwidget)
-        self.stop_task.setGeometry(QtCore.QRect(210, 260, 85, 24))
+        self.stop_task.setGeometry(QtCore.QRect(320, 260, 85, 24))
         self.stop_task.setObjectName("stop_task")
         self.stop_task.clicked.connect(self.stop_current_task)
         # 当前任务名(一键刷题时显示正在执行的任务, 如 [2/6] 第五部分)
@@ -561,7 +567,8 @@ class UiMainWindow(QMainWindow):
                     self.public_info.wrong_count = 0
                     self.public_info.skip_count = 0
                     self.set_ui_enabled(False)
-                    self.task_worker = self.task_worker_class([task_info], batch_mode=False)
+                    self.task_worker = self.task_worker_class(
+                        [task_info], batch_mode=False, public_info=self.public_info)
                     self.task_worker.task_finished.connect(self.on_task_finished)
                     self.task_worker.task_error.connect(self.on_task_error)
                     self.task_worker.task_progress.connect(self.update_progress)
@@ -576,6 +583,13 @@ class UiMainWindow(QMainWindow):
 
     def start_batch(self):
         """一键刷题：按顺序自动执行列表中所有未完成的任务"""
+        self._start_batch(parallel=False)
+
+    def start_parallel_batch(self):
+        """并行一键刷题：同时执行所有未完成的任务"""
+        self._start_batch(parallel=True)
+
+    def _start_batch(self, parallel):
         try:
             if self.user_info.text() == "未获取":
                 self.update_output_info("请先登录后再使用一键刷题")
@@ -602,10 +616,11 @@ class UiMainWindow(QMainWindow):
                     pending_text += f"\n  · …等共 {len(pending)} 个"
             reply = QMessageBox.question(
                 self,
-                "一键刷题",
-                f"将按顺序自动执行 {len(tasks)} 个任务"
+                "并行一键刷题" if parallel else "一键刷题",
+                (f"将同时执行 {len(tasks)} 个任务" if parallel else f"将按顺序自动执行 {len(tasks)} 个任务")
                 + (f"（已跳过 {skipped} 个已完成任务）" if skipped else "")
                 + pending_text
+                + ("\n并行请求可能增加服务端负载或触发限制。" if parallel else "")
                 + "\n任务开始后，主页面将无法操作，可点击“中止任务”按钮手动中止任务\n运行期间请勿关闭程序窗口",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes
@@ -614,19 +629,26 @@ class UiMainWindow(QMainWindow):
                 return
             self.public_info.is_self_built = False
             self._batch_mode = True
+            self._parallel_mode = parallel
             # 开启新一轮一键刷题: 清空上一轮对错/跳过计数
             self.public_info.right_count = 0
             self.public_info.wrong_count = 0
             self.public_info.skip_count = 0
             self.set_ui_enabled(False)
-            self.task_worker = self.task_worker_class(tasks, batch_mode=True)
+            self.task_worker = self.task_worker_class(
+                tasks,
+                batch_mode=True,
+                public_info=self.public_info,
+                parallel_mode=parallel
+            )
             self.task_worker.task_finished.connect(self.on_task_finished)
             self.task_worker.task_error.connect(self.on_task_error)
             self.task_worker.task_progress.connect(self.update_progress)
             self.task_worker.task_notice.connect(self.on_task_notice)
             self.task_worker.batch_finished.connect(self.on_batch_finished)
             self.task_worker.start()
-            self.update_output_info(f"开始一键刷题：共 {len(tasks)} 个任务")
+            mode = "并行一键刷题" if parallel else "一键刷题"
+            self.update_output_info(f"开始{mode}：共 {len(tasks)} 个任务")
         except Exception as e:
             self.main_logger.error(f"一键刷题启动失败: {e}")
             self.update_output_info(f"运行出错，错误信息：{e}")
@@ -667,13 +689,14 @@ class UiMainWindow(QMainWindow):
         if self._batch_mode:
             # 批量模式：不弹窗，输出信息并刷新任务列表，自动继续下一个任务
             self.update_output_info(message)
-            self.progress_bar.setValue(0)
-            self.progress_label.setText("")
-            self.progress_task_label.setText("")
-            self.progress_right_label.setText("")
-            self.progress_wrong_label.setText("")
-            self.progress_skip_label.setText("")
-            self.get_task_list()
+            if not self._parallel_mode:
+                self.progress_bar.setValue(0)
+                self.progress_label.setText("")
+                self.progress_task_label.setText("")
+                self.progress_right_label.setText("")
+                self.progress_wrong_label.setText("")
+                self.progress_skip_label.setText("")
+                self.get_task_list()
             return
         self.set_ui_enabled(True)
         self.progress_bar.setValue(self.progress_bar.maximum())
@@ -697,9 +720,12 @@ class UiMainWindow(QMainWindow):
         :return:
         """
         self._batch_mode = False
+        was_parallel = self._parallel_mode
+        self._parallel_mode = False
         self.set_ui_enabled(True)
         self.progress_bar.setValue(0)
         self.progress_label.setText("")
+        self.progress_task_label.setText("")
         self.progress_right_label.setText("")
         self.progress_wrong_label.setText("")
         self.progress_skip_label.setText("")
@@ -707,7 +733,8 @@ class UiMainWindow(QMainWindow):
         self.update_output_info(summary)
         music_thread = threading.Thread(target=self.play_music)
         music_thread.start()
-        QtWidgets.QMessageBox.information(self, "一键刷题完成", summary)
+        QtWidgets.QMessageBox.information(
+            self, "并行一键刷题完成" if was_parallel else "一键刷题完成", summary)
         # 等服务端进度落库后再刷新
         time.sleep(1)
         self.get_task_list()
@@ -731,6 +758,7 @@ class UiMainWindow(QMainWindow):
         :return:
         """
         self._batch_mode = False
+        self._parallel_mode = False
         self.set_ui_enabled(True)
         self.progress_bar.setValue(0)
         self.progress_label.setText("")
@@ -885,6 +913,7 @@ class UiMainWindow(QMainWindow):
         self.task_list.setEnabled(enabled)
         self.start_task.setEnabled(enabled)
         self.batch_start.setEnabled(enabled)
+        self.parallel_batch_start.setEnabled(enabled)
         self.menu.setEnabled(enabled)
         self.menu_2.setEnabled(enabled)
         if not enabled:
@@ -908,6 +937,7 @@ class UiMainWindow(QMainWindow):
                 self.task_worker.quit()
                 self.task_worker.wait()
                 self._batch_mode = False
+                self._parallel_mode = False
                 self.set_ui_enabled(True)
                 self.progress_bar.setValue(0)
                 self.progress_label.setText("")

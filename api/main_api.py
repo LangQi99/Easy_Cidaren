@@ -146,7 +146,7 @@ def skip_exam(public_info):
               'version': '2.6.2.24031302'}
     sign = encrypt_md5("&".join([f'{key}={value}' for key, value in params.items()]) + 'ajfajfamsnfaflfasakljdlalkflak')
     params.update({'sign': sign})
-    rsp = check_jv_and_retry_post(requests.rqs2_session.post, basic_url + url, data=json.dumps(params))
+    rsp = check_jv_and_retry_post(requests.get_session('rqs2_session').post, basic_url + url, data=json.dumps(params))
     # check response is success
     handle_response(rsp)
     # 检查jv
@@ -170,7 +170,7 @@ def select_all_word(word_info, task_id: int, ) -> None:
     data = {"task_id": task_id, "word_map": word_info, "chose_err_item": 2,
             "timestamp": timestamp, "version": "2.6.1.231204", "sign": sign,
             "app_type": 1}
-    rsp = check_jv_and_retry_post(requests.rqs3_session.post, basic_url + url, data=json.dumps(data))
+    rsp = check_jv_and_retry_post(requests.get_session('rqs3_session').post, basic_url + url, data=json.dumps(data))
     # 检查请求是否成功
     handle_response(rsp)
 
@@ -197,7 +197,7 @@ def get_class_task(public_info, page_count: int):
         "app_type": 1
     }
     # "task_type": 2 是班级测试任务 1 是班级自学任务
-    task = requests.class_task_request.post(url=basic_url + url, json=data)
+    task = requests.get_session('class_task_request').post(url=basic_url + url, json=data)
     # check response is success
     handle_response(task)
     # 转换成字典
@@ -221,7 +221,7 @@ def get_exam(public_info):
         params.update({'release_id': public_info.release_id})
     else:
         params.update({'course_id': public_info.course_id})
-    rsp = check_jv_and_retry_get(requests.class_task_request.get, basic_url + url, params=params)
+    rsp = check_jv_and_retry_get(requests.get_session('class_task_request').get, basic_url + url, params=params)
     # {'task_id': 143960071, 'task_type': 1, 'topic_mode': 0, 'stem': {'content': 'trade', 'remark': None, 'ph_us_url': '/Resource/unitAudio_US/JJ_3_1_0/trade.mp3', 'ph_en_url': '/Resource/unitAudio_EN/JJ_3_1_0/trade.mp3', 'au_addr': None}, 'options': [{'content': 'verb 互相交换', 'remark': None, 'answer': None, 'answer_tag': 0, 'check_code': None, 'sub_options': None, 'ph_info': {'ph_en': 'treɪd', 'ph_en_url': '/Resource/unitAudio_EN/JJ_3_1_0/trade.mp3', 'ph_us': 'treɪd', 'ph_us_url': '/Resource/unitAudio_US/JJ_3_1_0/trade.mp3', 'group': '0'}}, {'content': 'noun 职业；手艺', 'remark': None, 'answer': None, 'answer_tag': 1, 'check_code': None, 'sub_options': None, 'ph_info': {'ph_en': 'treɪd', 'ph_en_url': '/Resource/unitAudio_EN/JJ_3_1_0/trade.mp3', 'ph_us': 'treɪd', 'ph_us_url': '/Resource/unitAudio_US/JJ_3_1_0/trade.mp3', 'group': '0'}}], 'sound_mark': 'treɪd', 'ph_en': 'treɪd', 'ph_us': 'treɪd', 'answer_num': 1, 'chance_num': 1, 'topic_done_num': 1, 'topic_total': 127, 'w_lens': [], 'w_len': 0, 'w_tip': '', 'tips': '', 'word_type': 1, 'enable_i': 2, 'enable_i_i': 2, 'enable_i_o': 2, 'topic_code': 'lFiAe5drW46DfnrEaJVol2hbXlrWqpianVhlZmGZlmKPvo+UkWOTZWdiYm9ubJuXamCVaGpnaGSUj2STZGhob2JybGuWnG5tjZRlZWuVcmxmYW9pZZSSZ2mebmZtcWRsZWiZaWdsZGaW', 'answer_state': 1, 'show_card_type': 1}
     # 检查请求结果
     handle_response(rsp)
@@ -252,7 +252,7 @@ def next_exam(public_info):
     sign = encrypt_md5(
         "&".join([f'{key}={value}' for key, value in params.items()]) + 'ajfajfamsnfaflfasakljdlalkflak')  # 加密
     params.update({'sign': sign})
-    data = check_jv_and_retry_post(requests.rqs2_session.post, basic_url + url, data=json.dumps(params))
+    data = check_jv_and_retry_post(requests.get_session('rqs2_session').post, basic_url + url, data=json.dumps(params))
     # 检查请求是否成功
     handle_response(data)
     if data.json()['msg'] == '任务已完成！' or data.json()['msg'] == '需要选词！':
@@ -309,7 +309,7 @@ def query_word(public_info, word):
     api.logger.info(f"查询单词{word}")
     # query word in the unit
     url = f'Course/StudyWordInfo?course_id={public_info.course_id}&list_id={public_info.now_unit}&word={word}&timestamp={create_timestamp()}&version=2.6.1.231204&app_type=1'
-    word = check_jv_and_retry_get(requests.rqs_session.get, basic_url + url)
+    word = check_jv_and_retry_get(requests.get_session('rqs_session').get, basic_url + url)
     # 检查请求是否成功
     handle_response(word)
     # decrypt  response
@@ -331,7 +331,7 @@ def submit_result(public_info, option):
             "topic_code": topic_code,
             "timestamp": timestamp, "version": "2.6.1.231204", "sign": sign,
             "app_type": 1}
-    rsp = check_jv_and_retry_post(requests.rqs2_session.post, basic_url + url, data=json.dumps(data))
+    rsp = check_jv_and_retry_post(requests.get_session('rqs2_session').post, basic_url + url, data=json.dumps(data))
     # check request is success
     handle_response(rsp)
     result = debase64(rsp.json()['data'], rsp.json()['jv'])
@@ -399,7 +399,7 @@ def get_task_score(public_info):
                 'app_type': 1
             }
 
-        response = requests.class_task_request.get(url, params=params)
+        response = requests.get_session('class_task_request').get(url, params=params)
         if response.status_code == 200 and response.json().get('code') == 1:
             data = response.json().get('data', {})
             # 尝试从不同字段获取分数
